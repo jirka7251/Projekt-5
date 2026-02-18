@@ -1,160 +1,69 @@
-import mysql.connector
-from mysql.connector import Error
-from datetime import datetime
+import service
+from database import get_connection, initialize_db
 
-# --- DATABÁZOVÁ LOGIKA ---
-
-def pripojeni_db():
-    """Vytvoří připojení k MySQL databázi."""
+def ui_pridat_ukol(conn):
+    nazev = input("Zadejte název: ").strip()
+    popis = input("Zadejte popis: ").strip()
     try:
-        connection = mysql.connector.connect(
-            host='localhost',
-            user='root',       # Uprav podle svého nastavení
-            password='heslo',  # Uprav podle svého nastavení
-            database='task_manager_db'
-        )
-        return connection
-    except Error as e:
-        print(f"Chyba při připojování k databázi: {e}")
-        return None
-
-def vytvoreni_tabulky():
-    """Vytvoří tabulku 'ukoly', pokud neexistuje."""
-    conn = pripojeni_db()
-    if conn:
+        service.validate_task_data(nazev, popis)
         cursor = conn.cursor()
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS ukoly (
-                id INT AUTO_INCREMENT PRIMARY KEY,
-                nazev VARCHAR(255) NOT NULL,
-                popis TEXT NOT NULL,
-                stav ENUM('Nezahájeno', 'Probíhá', 'Hotovo') DEFAULT 'Nezahájeno',
-                datum_vytvoreni DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
+        cursor.execute("INSERT INTO ukoly (nazev, popis) VALUES (%s, %s)", (nazev, popis))
         conn.commit()
-        cursor.close()
-        conn.close()
+        print("Úkol byl úspěšně přidán.")
+    except ValueError as e:
+        print(f"Chyba validace: {e}")
 
-# --- FUNKCE PROGRAMU ---
+def ui_zobrazit_ukoly(conn, filtr=True):
+    tasks = service.get_tasks_logic(conn, only_active=filtr)
+    if not tasks:
+        print("\nSeznam úkolů je prázdný.")
+    else:
+        print("\nID | NÁZEV | STAV")
+        print("-" * 30)
+        for t in tasks:
+            print(f"{t['id']} | {t['nazev']} | {t['stav']}")
+    return tasks
 
-def pridat_ukol():
-    nazev = input("Zadejte název úkolu: ").strip()
-    popis = input("Zadejte popis úkolu: ").strip()
-
-    if not nazev or not popis:
-        print("Chyba: Název i popis jsou povinné údaje!")
-        return
-
-    conn = pripojeni_db()
-    if conn:
-        cursor = conn.cursor()
-        query = "INSERT INTO ukoly (nazev, popis) VALUES (%s, %s)"
-        cursor.execute(query, (nazev, popis))
-        conn.commit()
-        print("Úkol byl úspěšně uložen do databáze.")
-        cursor.close()
-        conn.close()
-
-def zobrazit_ukoly(filtr=True):
-    """Zobrazí úkoly. Pokud filtr=True, zobrazí jen Nezahájeno a Probíhá."""
-    conn = pripojeni_db()
-    if conn:
-        cursor = conn.cursor(dictionary=True)
-        if filtr:
-            query = "SELECT * FROM ukoly WHERE stav IN ('Nezahájeno', 'Probíhá')"
-        else:
-            query = "SELECT * FROM ukoly"
-            
-        cursor.execute(query)
-        rows = cursor.fetchall()
-        
-        if not rows:
-            print("\nSeznam úkolů je prázdný.")
-        else:
-            print("\nID | Název | Stav | Popis")
-            print("-" * 50)
-            for row in rows:
-                print(f"{row['id']} | {row['nazev']} | {row['stav']} | {row['popis'][:30]}...")
-        
-        cursor.close()
-        conn.close()
-        return rows
-
-def aktualizovat_ukol():
-    ukoly = zobrazit_ukoly(filtr=False)
-    if not ukoly: return
-
+def ui_aktualizovat_ukol(conn):
+    ui_zobrazit_ukoly(conn, filtr=False)
     try:
-        ukol_id = int(input("\nZadejte ID úkolu pro aktualizaci: "))
-        existuje = any(u['id'] == ukol_id for u in ukoly)
-        
-        if not existuje:
+        tid = int(input("\nZadejte ID úkolu k aktualizaci: "))
+        print("Nový stav: 1. Probíhá, 2. Hotovo")
+        s = "Probíhá" if input("Volba: ") == "1" else "Hotovo"
+        if service.update_status_logic(conn, tid, s):
+            print("Stav úkolu byl aktualizován.")
+        else:
             print("Chyba: Úkol s tímto ID neexistuje.")
-            return
-
-        print("Vyberte nový stav: 1. Probíhá, 2. Hotovo")
-        volba_stavu = input("Vaše volba: ")
-        novy_stav = "Probíhá" if volba_stavu == "1" else "Hotovo" if volba_stavu == "2" else None
-
-        if not novy_stav:
-            print("Neplatná volba stavu.")
-            return
-
-        conn = pripojeni_db()
-        cursor = conn.cursor()
-        cursor.execute("UPDATE ukoly SET stav = %s WHERE id = %s", (novy_stav, ukol_id))
-        conn.commit()
-        print(f"Úkol {ukol_id} byl aktualizován na stav: {novy_stav}")
-        cursor.close()
-        conn.close()
     except ValueError:
-        print("Chyba: Musíte zadat číselné ID.")
+        print("Chyba: Zadejte platné číslo ID.")
 
-def odstranit_ukol():
-    zobrazit_ukoly(filtr=False)
+def ui_odstranit_ukol(conn):
+    ui_zobrazit_ukoly(conn, filtr=False)
     try:
-        ukol_id = int(input("\nZadejte ID úkolu, který chcete TRVALE smazat: "))
-        
-        conn = pripojeni_db()
-        cursor = conn.cursor()
-        # Ověření existence
-        cursor.execute("SELECT id FROM ukoly WHERE id = %s", (ukol_id,))
-        if not cursor.fetchone():
-            print("Chyba: Toto ID neexistuje.")
-            return
-
-        potvrzeni = input(f"Opravdu smazat úkol {ukol_id}? (ano/ne): ").lower()
-        if potvrzeni == 'ano':
-            cursor.execute("DELETE FROM ukoly WHERE id = %s", (ukol_id,))
-            conn.commit()
-            print("Úkol byl odstraněn.")
-        
-        cursor.close()
-        conn.close()
+        tid = int(input("\nZadejte ID úkolu ke smazání: "))
+        if service.delete_task_logic(conn, tid):
+            print("Úkol byl trvale odstraněn.")
+        else:
+            print("Chyba: Úkol s tímto ID neexistuje.")
     except ValueError:
-        print("Chyba: Zadejte platné číslo.")
-
-# --- HLAVNÍ MENU ---
+        print("Chyba: Neplatný formát ID.")
 
 def hlavni_menu():
-    vytvoreni_tabulky()
-    while True:
-        print("\n--- DATABASE TASK MANAGER ---")
-        print("1. Přidat úkol")
-        print("2. Zobrazit úkoly (aktivní)")
-        print("3. Aktualizovat stav úkolu")
-        print("4. Odstranit úkol")
-        print("5. Ukončit program")
-        
-        volba = input("Vyberte možnost (1-5): ")
-        
-        if volba == "1": pridat_ukol()
-        elif volba == "2": zobrazit_ukoly()
-        elif volba == "3": aktualizovat_ukol()
-        elif volba == "4": odstranit_ukol()
-        elif volba == "5": break
-        else: print("Neplatná volba, zkuste to znovu.")
+    try:
+        conn = get_connection()
+        initialize_db(conn)
+        while True:
+            print("\n--- MENU ---")
+            print("1. Přidat | 2. Zobrazit | 3. Aktualizovat | 4. Smazat | 5. Konec")
+            v = input("Vyberte (1-5): ")
+            if v == "1": ui_pridat_ukol(conn)
+            elif v == "2": ui_zobrazit_ukoly(conn)
+            elif v == "3": ui_aktualizovat_ukol(conn)
+            elif v == "4": ui_odstranit_ukol(conn)
+            elif v == "5": break
+        conn.close()
+    except Exception as e:
+        print(f"Kritická chyba aplikace: {e}")
 
 if __name__ == "__main__":
     hlavni_menu()
